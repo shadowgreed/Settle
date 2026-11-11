@@ -27,6 +27,9 @@ const SERVICE_DOTS = [
   { color: '#113CCF', name: 'Disney+' },
   { color: '#C8C8D0', name: 'Apple TV' },
   { color: '#1A8CFF', name: 'Prime' },
+  { color: '#1CE783', name: 'Hulu' },
+  { color: '#2D5BFF', name: 'Paramount+' },
+  { color: '#FFC107', name: 'Peacock' },
 ];
 
 export default function Onboarding({ onDone }) {
@@ -166,24 +169,11 @@ export default function Onboarding({ onDone }) {
           </div>
         </div>
 
-        {/* Slide 1 — Solo Mode */}
+        {/* Slide 1 — Couples Mode. Leads the pitch on purpose: two people
+            voting blind is the thing other pickers don't do; Solo follows as
+            the "works on your own too" slide. */}
         <div className="ob-slide" aria-label="Slide 2 of 4">
           <div className="ob-slide-inner" key={`s1-${slide === 1 ? animKey : 0}`}>
-            <div className="ob-icon ob-anim-icon" aria-hidden="true">🎬</div>
-            <p className="ob-eyebrow ob-anim-eyebrow">SOLO MODE</p>
-            <h2 className="ob-headline ob-anim-headline">
-              Pick your mood.<br />
-              <em>We handle the rest.</em>
-            </h2>
-            <p className="ob-body ob-anim-body">
-              Tell Settle how you're feeling. It learns your taste over time and gets better with every watch.
-            </p>
-          </div>
-        </div>
-
-        {/* Slide 2 — Couples Mode */}
-        <div className="ob-slide" aria-label="Slide 3 of 4">
-          <div className="ob-slide-inner" key={`s2-${slide === 2 ? animKey : 0}`}>
             <div className="ob-icon ob-anim-icon" aria-hidden="true">💑</div>
             <p className="ob-eyebrow ob-anim-eyebrow">COUPLES MODE</p>
             <h2 className="ob-headline ob-anim-headline">
@@ -196,17 +186,32 @@ export default function Onboarding({ onDone }) {
           </div>
         </div>
 
+        {/* Slide 2 — Solo Mode */}
+        <div className="ob-slide" aria-label="Slide 3 of 4">
+          <div className="ob-slide-inner" key={`s2-${slide === 2 ? animKey : 0}`}>
+            <div className="ob-icon ob-anim-icon" aria-hidden="true">🎬</div>
+            <p className="ob-eyebrow ob-anim-eyebrow">WATCHING SOLO?</p>
+            <h2 className="ob-headline ob-anim-headline">
+              Pick your mood.<br />
+              <em>We handle the rest.</em>
+            </h2>
+            <p className="ob-body ob-anim-body">
+              Tell Settle how you're feeling. It learns your taste over time and gets better with every watch.
+            </p>
+          </div>
+        </div>
+
         {/* Slide 3 — Final CTA */}
         <div className="ob-slide" aria-label="Slide 4 of 4">
           <div className="ob-slide-inner" key={`s3-${slide === 3 ? animKey : 0}`}>
             <div className="ob-icon ob-anim-icon ob-icon-gold" aria-hidden="true">✦</div>
-            <p className="ob-eyebrow ob-anim-eyebrow">ALL FIVE SERVICES</p>
+            <p className="ob-eyebrow ob-anim-eyebrow">EIGHT SERVICES</p>
             <h2 className="ob-headline ob-anim-headline">
               One answer.<br />
               <em>Every time.</em>
             </h2>
             <p className="ob-body ob-anim-body">
-              Netflix, Max, Disney+, Apple TV, and Prime Video — all in one pick.
+              Netflix, Max, Disney+, Hulu, Prime Video, Apple TV, Paramount+, and Peacock — all in one pick.
             </p>
             <div className="ob-service-dots ob-anim-body" aria-label="Supported services" role="list">
               {SERVICE_DOTS.map(s => (

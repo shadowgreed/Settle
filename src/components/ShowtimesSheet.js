@@ -8,6 +8,7 @@ import { trackShowtimesOpened } from '../services/analytics';
 import { isNative, openExternal } from '../native/bridge';
 import AreaPicker from './AreaPicker';
 import LeaveForTickets from './LeaveForTickets';
+import { ticketSearchUrl } from '../utils/tickets';
 import './ShowtimesSheet.css';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -146,6 +147,19 @@ export default function ShowtimesSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result?.id, result?.title, userLocation?.lat, userLocation?.lng, userLocation?.zip, userLocation?.source]);
 
+  // Way out when we have no showtimes to offer (none found, or the showtimes
+  // source is down): hand off to a ticket search for this film instead of
+  // leaving the user at a dead end.
+  const searchTicketsBtn = result?.title ? (
+    <button
+      type="button"
+      className="showtimes-expand showtimes-search-tickets"
+      onClick={() => handleBuy({ url: ticketSearchUrl(result.title), movie: result.title })}
+    >
+      🎟️ Search tickets on Fandango
+    </button>
+  ) : null;
+
   return (
     <div className="showtimes-overlay" onClick={onClose}>
       <div
@@ -208,6 +222,7 @@ export default function ShowtimesSheet({
                 Showtimes are temporarily unavailable. We're working on it —
                 check back in a bit.
               </p>
+              {searchTicketsBtn}
             </div>
           )}
 
@@ -222,9 +237,10 @@ export default function ShowtimesSheet({
             <div className="showtimes-empty">
               <div className="showtimes-empty-icon" aria-hidden="true">📍</div>
               <p>
-                No theaters near you are showing this film today.
-                {' '}Try a different ZIP above to widen your search.
+                We couldn't find showtimes for this film near you.
+                {' '}Try a different ZIP above, or search for tickets directly.
               </p>
+              {searchTicketsBtn}
             </div>
           )}
 
@@ -283,8 +299,7 @@ function TheaterCard({ theater, movieTitle, onBuy }) {
   const handleShowtimeClick = (showtime) => {
     // Use direct purchase URL if SerpAPI provided one; otherwise fall back to
     // a Fandango search for the movie so the user always lands somewhere useful.
-    const url = showtime.purchaseUrl
-      || `https://www.fandango.com/search?q=${encodeURIComponent(movieTitle || '')}`;
+    const url = showtime.purchaseUrl || ticketSearchUrl(movieTitle);
     onBuy({ ...showtime, purchaseUrl: url });
   };
 

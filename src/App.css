@@ -149,6 +149,19 @@ body {
   border-color: rgba(255, 255, 255, 0.3);
 }
 
+/* Signed-out only — the one accented control in the bar, so the optional
+   account is findable without competing with the picker itself. */
+.account-signin {
+  color: var(--color-accent, #F0A030);
+  border-color: rgba(240, 160, 48, 0.4);
+  font-weight: 600;
+}
+.account-signin:hover,
+.account-signin:focus-visible {
+  color: #ffb84d;
+  border-color: rgba(240, 160, 48, 0.7);
+}
+
 .account-streak {
   /* Now a clickable <button> — opens the StreakHistory modal. */
   cursor: pointer;

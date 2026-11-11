@@ -57,6 +57,9 @@ const PROVIDER_IDS = {
   'Disney+': 337,
   'Apple TV': 350,
   'Prime Video': 9,
+  Hulu: 15,
+  'Paramount+': 2616, // base tier — keep in sync with src/services/tmdb.js
+  Peacock: 386,
 };
 
 module.exports = async function handler(req, res) {

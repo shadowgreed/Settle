@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import tmdbService from '../services/tmdb';
 import { getShowtimes, ShowtimesServiceError } from '../services/showtimes';
 import AreaPicker from './AreaPicker';
+import { ticketSearchUrl } from '../utils/tickets';
 import './InTheaters.css';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -11,10 +12,16 @@ import './InTheaters.css';
 // Design rules baked in here:
 //   • Location-first: nothing is shown until an area (ZIP / GPS) is set. The
 //     national TMDB "now playing" list is only a candidate pool.
-//   • Verified, no leakage: every poster shown has been confirmed to have real
-//     showtimes at the selected location (one cached showtimes lookup per
-//     title). A film is NEVER displayed before it's verified, so stale titles
-//     that have left local theaters can't slip through.
+//   • Verified when possible: a poster in the normal grid has been confirmed
+//     to have real showtimes at the selected location (one cached showtimes
+//     lookup per title).
+//   • Honest fallback: if a whole batch settles and NOT ONE title could be
+//     confirmed, we can't tell "nothing is playing here" from "the showtimes
+//     source is returning nothing" (the upstream has been returning empty
+//     results for every film since mid-2026). Rather than claim nothing is
+//     playing, we list the national now-playing films, say plainly that local
+//     times weren't confirmed, and link each one to a ticket search. The
+//     moment any title verifies again, the normal verified grid comes back.
 //   • Best-first: candidates are ranked by rating (desc), then popularity.
 //   • Bounded cost: verification runs in batches of BATCH with a small
 //     concurrency cap; "Check more" verifies the next batch. Results are cached
@@ -25,7 +32,7 @@ import './InTheaters.css';
 
 const BATCH = 10;      // candidates verified per batch
 const CONCURRENCY = 3; // simultaneous showtimes lookups (gentler burst)
-const AUTO_ADVANCE_CAP = 30; // stop auto-checking deeper than this without a tap
+const UNCONFIRMED_MAX = 20; // films listed in the unconfirmed fallback
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -65,10 +72,14 @@ async function verifyPlaying(title, loc) {
 }
 
 // Candidate pool order: best-rated first, popularity as the tiebreak.
-const rankNowPlaying = (list) =>
-  (list || [])
-    .filter(m => m.posterPath)
+// Deduped by id first: TMDB's paged now-playing list can repeat a title
+// across pages, which would render the same poster twice.
+const rankNowPlaying = (list) => {
+  const seen = new Set();
+  return (list || [])
+    .filter(m => m.posterPath && !seen.has(m.id) && seen.add(m.id))
     .sort((a, b) => (b.rating || 0) - (a.rating || 0) || (b.popularity || 0) - (a.popularity || 0));
+};
 
 export default function InTheaters({ onPickMovie, userLocation, defaultZip, onSetLocation }) {
   const [movies,  setMovies]  = useState([]);   // rating-sorted candidate pool
@@ -161,15 +172,25 @@ export default function InTheaters({ onPickMovie, userLocation, defaultZip, onSe
     setVerifying(true);
     (async () => {
       let sawError = false;
+      // Set once a lookup fails outright (timeout / upstream error, after
+      // verifyPlaying's own 429 retries). The rest of the batch is then
+      // skipped rather than attempted: when the showtimes source is down or
+      // slower than the request timeout, every remaining title would fail the
+      // same way, one full timeout at a time. Skipping settles the batch
+      // after the first round and drops to the unconfirmed list quickly.
+      let batchFailed = false;
       await runConcurrent(slice, CONCURRENCY, async (m) => {
         if (cancelled) return;
+        if (batchFailed) { mark(m.id, 'error'); return; }
         try {
           const status = await verifyPlaying(m.title, { lat: loc.lat, lng: loc.lng, zip: loc.zip });
           if (!cancelled) mark(m.id, status);
         } catch (e) {
           sawError = true;
-          // Fail CLOSED — never show an unverified title. Mark as error so it
-          // stays hidden; if the whole service is down we surface a banner.
+          batchFailed = true;
+          // Never show a title in the VERIFIED grid without a confirmation:
+          // mark as error so it stays out of it. The unconfirmed fallback
+          // lists it separately, labelled as such.
           if (e instanceof ShowtimesServiceError) setServiceDown(true);
           if (!cancelled) mark(m.id, 'error');
         }
@@ -205,13 +226,9 @@ export default function InTheaters({ onPickMovie, userLocation, defaultZip, onSe
     if (batchSettled && !verifying) setRevealed(true);
   }, [batchSettled, verifying]);
 
-  // Gently check the next batch when the current one turned up nothing, so the
-  // user isn't forced to tap "Check more" repeatedly. Bounded to cap spend.
-  useEffect(() => {
-    if (batchSettled && !serviceDown && showing.length === 0 && moreToCheck && attempted < AUTO_ADVANCE_CAP) {
-      setAttempted(a => a + BATCH);
-    }
-  }, [batchSettled, serviceDown, showing.length, moreToCheck, attempted]);
+  // No auto-advance: when a batch confirms nothing we drop to the unconfirmed
+  // fallback below instead of silently spending more lookups. "Check more
+  // films" stays available as a user-initiated retry.
 
   const areaLabel = useMemo(() => {
     if (userLocation?.source === 'gps') return 'your location';
@@ -246,6 +263,15 @@ export default function InTheaters({ onPickMovie, userLocation, defaultZip, onSe
   // whenever we're auto-checking deeper with nothing to show yet.
   const stillWorking = loading || !revealed || (verifying && showing.length === 0);
 
+  // Nothing could be confirmed for this area (see "Honest fallback" above).
+  const unconfirmed = !error && !stillWorking && showing.length === 0;
+  // Ordered by popularity, not rating: without local verification to weed
+  // them out, rating-first puts tiny releases with a handful of 9+ votes at
+  // the top. Popularity surfaces the films a visitor is likely looking for.
+  const unconfirmedList = unconfirmed
+    ? [...targets].sort((a, b) => (b.popularity || 0) - (a.popularity || 0)).slice(0, UNCONFIRMED_MAX)
+    : [];
+
   return (
     <div className="intheaters">
       <div className="intheaters-controls">
@@ -275,7 +301,9 @@ export default function InTheaters({ onPickMovie, userLocation, defaultZip, onSe
       </div>
 
       <div className="intheaters-status">
-        Playing near <strong>{areaLabel}</strong>
+        {unconfirmed
+          ? <>In theaters <strong>now</strong></>
+          : <>Playing near <strong>{areaLabel}</strong></>}
         {!stillWorking && showing.length > 0 && (
           <span className="intheaters-status-count">
             {' '}· {showing.length} film{showing.length === 1 ? '' : 's'}{moreToCheck ? '+' : ''}
@@ -308,25 +336,61 @@ export default function InTheaters({ onPickMovie, userLocation, defaultZip, onSe
         </>
       )}
 
-      {!error && !stillWorking && showing.length === 0 && serviceDown && (
-        <div className="intheaters-empty">
-          <div className="intheaters-empty-icon" aria-hidden="true">🛠️</div>
-          <p>Showtimes are temporarily unavailable. Please try again in a bit.</p>
-        </div>
-      )}
-
-      {!error && !stillWorking && showing.length === 0 && !serviceDown && (
+      {unconfirmed && unconfirmedList.length === 0 && (
         <div className="intheaters-empty">
           <div className="intheaters-empty-icon" aria-hidden="true">{query ? '🔍' : '🍿'}</div>
           <p>
             {query
-              ? `No films matching “${query.trim()}” are playing near ${areaLabel}.`
-              : `No films are playing near ${areaLabel} right now. Try a different ZIP above.`}
+              ? `No films matching “${query.trim()}” are in theaters right now.`
+              : 'Nothing to show right now. Please try again in a bit.'}
           </p>
           {query && (
             <button type="button" className="intheaters-retry" onClick={() => setQuery('')}>Clear search</button>
           )}
         </div>
+      )}
+
+      {unconfirmed && unconfirmedList.length > 0 && (
+        <>
+          <p className="intheaters-notice" role="status">
+            {serviceDown
+              ? 'Showtimes are unavailable right now.'
+              : `We couldn't confirm showtimes near ${areaLabel}.`}
+            {' '}These films are in theaters nationwide — check times before you go.
+          </p>
+          <ul className="intheaters-grid intheaters-grid--reveal">
+            {unconfirmedList.map(movie => {
+              const meta = [
+                movie.year || null,
+                movie.rating ? `★ ${movie.rating}` : null,
+              ].filter(Boolean).join('  ·  ');
+
+              return (
+                <li key={movie.id} className="intheaters-card">
+                  {/* A plain link, not the showtimes sheet: the sheet would
+                      only report "no theaters" for an unconfirmed title.
+                      target="_blank" is routed to the in-app browser on
+                      native by the bridge's click handler. */}
+                  <a
+                    className="intheaters-card-btn"
+                    href={ticketSearchUrl(movie.title)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`Find tickets for ${movie.title} on Fandango`}
+                  >
+                    <div className="intheaters-poster">
+                      <img src={tmdbService.getPosterUrl(movie.posterPath, 'w342')} alt="" loading="lazy" />
+                      <span className="intheaters-tickets" aria-hidden="true">🎟️ Find tickets</span>
+                    </div>
+                    <div className="intheaters-name" title={movie.title}>{movie.title}</div>
+                    {meta && <div className="intheaters-meta">{meta}</div>}
+                    <div className="intheaters-cta" aria-hidden="true">🎟️ Find tickets ›</div>
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
 
       {!error && !stillWorking && showing.length > 0 && (

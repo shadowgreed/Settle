@@ -272,6 +272,21 @@
 .intheaters-status strong { color: #EF9F27; font-weight: 700; }
 .intheaters-status-count { color: rgba(255, 255, 255, 0.55); }
 
+/* Unconfirmed fallback — the cards are links rather than buttons, and a
+   notice above the grid says plainly that local times weren't confirmed. */
+a.intheaters-card-btn { text-decoration: none; }
+
+.intheaters-notice {
+  margin: 0 2px 14px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.75);
+  background: rgba(239, 159, 39, 0.08);
+  border: 0.5px solid rgba(239, 159, 39, 0.3);
+  border-radius: 10px;
+}
+
 .intheaters-checking {
   font-size: 13px;
   color: rgba(255, 255, 255, 0.6);

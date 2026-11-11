@@ -6,7 +6,7 @@ import React from 'react';
 // so the two surfaces never drift out of sync.
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const EFFECTIVE_DATE = 'July 10, 2026';
+export const EFFECTIVE_DATE = 'November 11, 2026';
 
 export function PrivacyBody() {
   return (
@@ -15,7 +15,7 @@ export function PrivacyBody() {
       <p>Settle is designed to collect as little data as possible. Here's exactly what we store and why.</p>
 
       <h3>1. Account &amp; Authentication</h3>
-      <p>A free account is required to use Settle. Sign-in is handled by <strong>Firebase Authentication</strong> (Google LLC). When you sign in with Google or email magic link, we receive and store your email address and display name solely to identify your account. We do not store passwords — magic links expire after 1 hour and are single-use.</p>
+      <p>You can get picks from Settle without an account — in that case nothing identifies you and your data stays on this device. A free account is only needed to sync across devices, link with a partner, or receive notifications. Sign-in is handled by <strong>Firebase Authentication</strong> (Google LLC). When you sign in with Google or email magic link, we receive and store your email address and display name solely to identify your account. We do not store passwords — magic links expire after 1 hour and are single-use.</p>
       <p>This authentication data is held by Google Firebase and subject to the <a href="https://firebase.google.com/support/privacy" target="_blank" rel="noopener noreferrer">Firebase Privacy Policy</a>.</p>
 
       <h3>2. Cloud Sync (Firestore)</h3>
@@ -52,11 +52,11 @@ export function PrivacyBody() {
       <h3>7. Third-Party Services</h3>
       <ul>
         <li><strong>TMDB API</strong> — movie and series data (titles, posters, ratings). Subject to the <a href="https://www.themoviedb.org/privacy-policy" target="_blank" rel="noopener noreferrer">TMDB Privacy Policy</a>.</li>
-        <li><strong>Watchmode API</strong> — direct streaming links for Disney+ and Apple TV. Subject to Watchmode's privacy policy.</li>
+        <li><strong>Watchmode API</strong> — direct links to a title on your streaming services. Subject to Watchmode's privacy policy.</li>
         <li><strong>Google Showtimes (via SerpAPI)</strong> — used in Theater Mode to find nearby cinemas and showtimes. The movie title and your approximate location (a ZIP code, or a coarse area derived from your coordinates) are sent to perform the search. No account information is shared.</li>
         <li><strong>Google Geocoding</strong> — converts theater addresses to coordinates (US-only). Your location is never sent to Google.</li>
         <li><strong>Google Fonts</strong> — typefaces loaded from fonts.googleapis.com. Subject to <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google's Privacy Policy</a>.</li>
-        <li><strong>Netflix, Prime Video, Max, Apple TV, Disney+</strong> — outbound search or direct links only. We do not share any user data with these platforms.</li>
+        <li><strong>Netflix, Prime Video, Max, Apple TV, Disney+, Hulu, Paramount+, Peacock</strong> — outbound search or direct links only. We do not share any user data with these platforms.</li>
       </ul>
 
       <h3>8. Data Retention &amp; Deletion</h3>
@@ -79,7 +79,7 @@ export function TermsBody() {
       <p>By using Settle you agree to these terms. If you don't agree, please don't use the app.</p>
 
       <h3>1. What Settle Is</h3>
-      <p>Settle is a free, browser-based streaming pick app. It helps solo viewers, couples, and groups decide what to watch across Netflix, Max, Disney+, Apple TV, and Prime Video. A free account — via Google sign-in or email magic link — is required to use the app. Your account lets us sync your preferences, watch history, and taste profile across devices.</p>
+      <p>Settle is a free, browser-based streaming pick app. It helps solo viewers, couples, and groups decide what to watch across Netflix, Max, Disney+, Hulu, Prime Video, Apple TV, Paramount+, and Peacock. You can get picks without an account. A free account — via Google sign-in or email magic link — is needed to sync your preferences, watch history, and taste profile across devices, to link with a partner, and to receive notifications.</p>
 
       <h3>2. The Service Is Provided Free of Charge</h3>
       <p>Settle is offered at no cost. We reserve the right to modify, suspend, or discontinue the service at any time without notice. We won't be liable to you or any third party for doing so.</p>

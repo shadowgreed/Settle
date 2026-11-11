@@ -65,12 +65,20 @@ Supabase/Anthropic-powered, that description does not match this repo — check
 ## Core Features
 
 - **Solo Picker** — mood/genre/format/rating/content-rating filters narrow TMDB's
-  catalog down to one recommendation, scoped to the user's selected streaming services.
+  catalog down to one recommendation, scoped to the user's selected streaming services
+  (Netflix, Prime Video, Disney+, Apple TV, Max, Hulu, Paramount+, Peacock). Adding a
+  service means touching every per-service map: `SERVICES` + `getPlatformLink` in
+  `App.js`, `PROVIDER_IDS` in `src/services/tmdb.js` AND `api/cron/push-notifications.js`,
+  both maps in `src/services/watchmode.js`, and `SERVICE_COLORS` in `lib/shareCardLayout.js`.
 - **Couples Mode** — partner linking via a 6-character Upstash-backed invite code;
   shared mood selection; "secret ballot" voting (both vote blind, then reveal together)
   via Firestore `pendingBallots` / `coupleSessions`.
 - **Theater Mode** — nearby showtimes (SerpAPI / Google Showtimes) by location or ZIP,
-  with an in-app ticket-purchase handoff.
+  with an in-app ticket-purchase handoff. As of November 2026 the showtimes source
+  returns nothing for every film (and takes longer than the client's 12 s timeout), so
+  `InTheaters.js` falls back to an explicitly "unconfirmed" list of now-playing films
+  that link to a ticket search (`src/utils/tickets.js`). The verified grid returns on
+  its own as soon as any lookup confirms a showtime.
 - **Watch History / Save for Later** — rating past picks feeds a taste profile that
   weights future recommendations; bookmarking for later.
 - **Shareable Pick Cards** — server-side rendered share images (Story / Portrait /
@@ -89,7 +97,7 @@ Supabase/Anthropic-powered, that description does not match this repo — check
 |---|---|
 | Firebase Auth + Firestore | Sign-in, per-user profile/preferences/history storage, security rules |
 | TMDB API | Movie/TV metadata, posters, genres |
-| Watchmode API | Direct streaming links (Disney+, Apple TV) |
+| Watchmode API | Direct links to a title on each streaming service |
 | SerpAPI (Google Showtimes) | Theater Mode nearby showtimes |
 | Google Geocoding | Coordinates → ZIP/area for showtimes search (raw coordinates never stored) |
 | Upstash (Redis) | Rate limiting, couple-linking rendezvous, push-subscription store, share-card/showtimes cache |
@@ -97,6 +105,13 @@ Supabase/Anthropic-powered, that description does not match this repo — check
 | Vercel | Hosting, serverless functions, cron (weekly push re-engagement) |
 
 ## Conventions Worth Knowing
+
+- **Sign-in is optional.** A signed-out visitor gets the full solo picker and
+  same-phone couples quick pick; `user` is `null` throughout `App.js` in that case, so
+  anything touching `user.uid` must be guarded. The sign-in screen (`AuthGate`) only
+  renders while `authPrompt` is set — from the account bar / Settings "Sign in", from
+  the two-phone couples flow (which needs accounts), or when the page was opened from
+  an email sign-in link. Cloud sync, partner linking and push all require an account.
 
 - Every `api/*.js` route touching user-specific data verifies a Firebase ID token
   itself (`lib/firebaseAuth.js`) — no `firebase-admin`, since that needs a

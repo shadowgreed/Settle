@@ -38,7 +38,7 @@ import settleWordmark from './assets/settle-wordmark.png';
 import StreakHistory from './components/StreakHistory';
 import TrailerOverlay from './components/TrailerOverlay';
 import { PrivacyBody, TermsBody } from './components/LegalContent';
-import { onAuthChange, signOut, deleteCurrentUser } from './services/auth';
+import { onAuthChange, signOut, deleteCurrentUser, isMagicLinkUrl } from './services/auth';
 import { migrateLocalToCloud, pushUserData, pushUserDataAuthoritative, buildPayload, deleteUserData } from './services/cloudSync';
 import { authHeader } from './services/authHeader';
 import {
@@ -59,6 +59,10 @@ import './App.css';
 // All localStorage keys that hold per-account user data. Cleared on sign-out
 // so the next account on the same device doesn't inherit the previous user's
 // taste profile, history, prefs, etc.
+// The onboarding flags ('sd_onboarded' / 'onboarding_complete') are NOT in
+// this list: they describe the device, not the account. Signing out now
+// lands on the picker rather than a sign-in wall, so clearing them would
+// replay the whole onboarding on the next launch.
 const USER_DATA_KEYS = [
   'streaming-prefs',
   'streaming-seen',
@@ -66,8 +70,6 @@ const USER_DATA_KEYS = [
   'streaming-taste-profile',
   'streaming-player-names',
   'settle-saved',
-  'sd_onboarded',
-  'onboarding_complete',
   'sd_consent',
   'settle_pending_email',
 ];
@@ -228,6 +230,9 @@ const SERVICES = [
   { name: 'Disney+',      color: '#1B3CC0' },
   { name: 'Apple TV',     color: '#A2AAAD' },
   { name: 'Max',          color: '#6A1BD0' },
+  { name: 'Hulu',         color: '#1CE783' },
+  { name: 'Paramount+',   color: '#2D8CFF' },
+  { name: 'Peacock',      color: '#FFC107' },
 ];
 
 // Time-of-day helpers consolidated in src/utils/timeOfDay.js so the share
@@ -554,6 +559,16 @@ function App() {
   const [user, setUser] = useState(undefined);
   const syncTimerRef = useRef(null);
 
+  // Sign-in is optional: a signed-out visitor gets the picker straight away,
+  // and the sign-in screen only appears when they ask for it or reach for
+  // something that needs an account (linking a partner). null = closed,
+  // { reason } = open; `reason` picks the line of copy shown above the
+  // buttons. Starts open when the URL is an email sign-in link, because
+  // AuthGate is what completes that link on mount.
+  const [authPrompt, setAuthPrompt] = useState(() => {
+    try { return isMagicLinkUrl() ? { reason: null } : null; } catch { return null; }
+  });
+
   // Monotonic counter that lets pickContent() abandon results from a prior
   // call when the user spam-taps "Try another" — only the latest generation's
   // result is allowed to land in state.
@@ -608,22 +623,42 @@ function App() {
   // Auth state listener — runs once on mount.
   // When a user signs in, migrate / pull their cloud data and hydrate state.
   // Hard-caps the loading state at 10s so a stalled Firebase init doesn't
-  // pin the spinner forever — the AuthGate shows and the user can retry.
+  // pin the spinner forever — the app falls through to signed-out use.
   useEffect(() => {
     let didSetUser = false;
+
+    // Decide whether to show onboarding — never overrides the ?onboarding=1
+    // dev flag. `cloudData` is null for a signed-out visitor.
+    const decideOnboarding = (cloudData) => {
+      const devOverride = new URLSearchParams(window.location.search).get('onboarding') === '1';
+      if (devOverride) return;
+      const cloudOnboarded = cloudData?.onboarded === true;
+      const localOnboarded =
+        localStorage.getItem('onboarding_complete') === 'true' ||
+        localStorage.getItem('sd_onboarded') === 'true';
+      setShowOnboarding(!cloudOnboarded && !localOnboarded);
+    };
+
+    // Signed-out visitors use the app too, so they get the same first-run
+    // onboarding. Only on the FIRST resolution of a page load: a later null
+    // means the user just signed out, which shouldn't trigger it.
+    const resolveSignedOut = () => {
+      if (!didSetUser) decideOnboarding(null);
+      didSetUser = true;
+      setUser(null);
+    };
+
     const fallbackTimer = setTimeout(() => {
       if (!didSetUser) {
         console.warn('[Auth] Listener did not resolve within 10s — defaulting to signed-out.');
-        didSetUser = true;
-        setUser(null);
+        resolveSignedOut();
       }
     }, 10000);
 
     const unsub = onAuthChange(async (firebaseUser) => {
       if (!firebaseUser) {
-        didSetUser = true;
         clearTimeout(fallbackTimer);
-        setUser(null);
+        resolveSignedOut();
         return;
       }
       let cloudData = null;
@@ -634,19 +669,12 @@ function App() {
         console.warn('[Auth] Cloud hydration failed:', e.message);
       }
 
-      // Now we have the full picture (cloud + local). Decide whether to show
-      // onboarding once — never overrides the ?onboarding=1 dev flag.
-      const devOverride = new URLSearchParams(window.location.search).get('onboarding') === '1';
-      if (!devOverride) {
-        const cloudOnboarded = cloudData?.onboarded === true;
-        const localOnboarded =
-          localStorage.getItem('onboarding_complete') === 'true' ||
-          localStorage.getItem('sd_onboarded') === 'true';
-        setShowOnboarding(!cloudOnboarded && !localOnboarded);
-      }
+      // Now we have the full picture (cloud + local).
+      decideOnboarding(cloudData);
 
       didSetUser = true;
       clearTimeout(fallbackTimer);
+      setAuthPrompt(null);
       setUser(firebaseUser);
     });
     return () => {
@@ -665,9 +693,10 @@ function App() {
   }, []);
 
   // Clears every per-account localStorage key and resets in-memory state to
-  // defaults, then triggers Firebase sign-out. The auto-save effects are
-  // short-circuited by setting consent=false synchronously before the writes.
-  const handleSignOut = async () => {
+  // defaults. Shared by sign-out and account deletion. The auto-save effects
+  // are short-circuited by setting consent=false synchronously before the
+  // writes.
+  const resetLocalAccountState = () => {
     setConsent(false);          // stops auto-save effects from running
     setRecentPicks([]);
     setWatchHistory([]);
@@ -687,6 +716,10 @@ function App() {
     setCoupleSession(null);
     setSessionRole(null);
     USER_DATA_KEYS.forEach(k => { try { localStorage.removeItem(k); } catch {} });
+  };
+
+  const handleSignOut = async () => {
+    resetLocalAccountState();
     try { await signOut(); } catch (e) { console.warn('[Auth] signOut failed:', e.message); }
   };
 
@@ -735,10 +768,13 @@ function App() {
     await deleteCurrentUser();          // throws → caught by Settings
     trackAccountDeleted();
     await resetAnalytics();             // security audit fix (SEC-03)
-    USER_DATA_KEYS.forEach(k => { try { localStorage.removeItem(k); } catch {} });
+    // Clears in-memory state as well as localStorage: the app stays on
+    // screen (signed out) after this, so anything left in state would still
+    // be visible and would be written straight back to localStorage.
+    resetLocalAccountState();
     setShowSettings(false);
     // deleteCurrentUser() already invalidates the auth session, so the
-    // onAuthChange listener will set user=null and route us back to AuthGate.
+    // onAuthChange listener will set user=null and leave the app signed out.
   };
 
   // Debounced cloud sync — pushes current state to Firestore 2 s after the last
@@ -2948,6 +2984,12 @@ function App() {
       // Apple TV app home; the Watchmode direct title link is the real path.
       'Apple TV':     `https://tv.apple.com`,
       'Prime Video':  `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=${q}`,
+      'Hulu':         `https://www.hulu.com/search?q=${q}`,
+      // No verified public search-deep-link for these two, so fall back to
+      // the service home (same reasoning as Max / Apple TV above). The
+      // Watchmode direct title link is the real path.
+      'Paramount+':   `https://www.paramountplus.com`,
+      'Peacock':      `https://www.peacocktv.com`,
       'In Theaters':  `https://www.google.com/search?q=${q}+movie+showtimes`,
     };
     return links[service] || null;
@@ -3378,7 +3420,12 @@ function App() {
       </div>
     );
   }
-  if (!user) return <AuthGate />;
+  // Signed-out visitors fall through to the app below. The sign-in screen
+  // takes over only while `authPrompt` is open; App's state is untouched
+  // underneath, so a pick in progress is still there on "Not now".
+  if (!user && authPrompt) {
+    return <AuthGate reason={authPrompt.reason} onClose={() => setAuthPrompt(null)} />;
+  }
 
   // The filter sections (Format/Rating/Content Rating/Services) and the
   // sticky CTA bar only render where there's an active pick-form to submit —
@@ -3450,6 +3497,15 @@ function App() {
               <span aria-hidden="true">★</span> {savedForLater.length}
             </button>
           )}
+          {!user && (
+            <button
+              type="button"
+              className="account-stat account-signin"
+              onClick={() => setAuthPrompt({ reason: null })}
+            >
+              Sign in
+            </button>
+          )}
           <button
             className="account-settings-btn"
             onClick={() => {
@@ -3477,7 +3533,9 @@ function App() {
           user={user}
           consent={consent}
           playerNames={playerNames}
-          pushSupported={isPushSupported()}
+          // Push subscriptions are stored per account, so there's nothing to
+          // toggle while signed out.
+          pushSupported={!!user && isPushSupported()}
           pushSubscribed={pushSubscribed}
           pushBusy={pushBusy}
           partnerLinkSlot={user && (
@@ -3489,6 +3547,7 @@ function App() {
             />
           )}
           onClose={() => setShowSettings(false)}
+          onSignIn={() => { setShowSettings(false); setAuthPrompt({ reason: null }); }}
           onSignOut={handleSignOut}
           onWithdrawConsent={handleWithdrawConsent}
           onEnableConsent={handleEnableCloudSync}
@@ -3846,7 +3905,12 @@ function App() {
                 className="fork-card fork-card-live"
                 onClick={() => {
                   trackCoupleFlowSelected({ flow: 'live' });
-                  if (partnerUid) {
+                  if (!user) {
+                    // Two phones need two accounts to find each other. This
+                    // is the one place a signed-out visitor is asked to sign
+                    // in; quick pick below works without an account.
+                    setAuthPrompt({ reason: 'partner' });
+                  } else if (partnerUid) {
                     setCoupleFlow('live');
                   } else {
                     setShowSessionIntro(true);

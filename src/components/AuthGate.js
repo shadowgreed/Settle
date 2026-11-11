@@ -5,7 +5,20 @@ import useFocusTrap from '../hooks/useFocusTrap';
 import BrandLogo from './BrandLogo';
 import './AuthGate.css';
 
-export default function AuthGate() {
+// Sign-in is optional in Settle — App.js shows this screen only when a
+// signed-out visitor asks to sign in or reaches for something that needs an
+// account, and when the page was opened from an email sign-in link.
+//   reason  — 'partner' when they tapped the two-phone couples flow; picks
+//             the line of copy under the logo. Anything else = generic.
+//   onClose — returns to the app without signing in. When absent (not
+//             currently the case anywhere) the "Not now" control is hidden.
+const TAGLINES = {
+  partner: 'Sign in to link with your partner — each of you picks on your own phone.',
+  default: 'Sign in to keep your picks on every device.',
+};
+
+export default function AuthGate({ reason = null, onClose }) {
+  const tagline = TAGLINES[reason] || TAGLINES.default;
   // 'options' | 'email' | 'sent' | 'loading' | 'confirm-email'
   // 'confirm-email' = magic-link URL detected but no stored email (likely
   // opened on a different device than the one that sent the link).
@@ -197,7 +210,7 @@ export default function AuthGate() {
       <div className="authgate-brand">
         <BrandLogo className="authgate-logo" height={30} />
       </div>
-      <p className="authgate-tagline">Your picks, everywhere you go.</p>
+      <p className="authgate-tagline">{tagline}</p>
 
       <div className="authgate-card">
         {view === 'options' && (
@@ -251,6 +264,12 @@ export default function AuthGate() {
 
         {error && <p className="authgate-error" role="alert">{error}</p>}
       </div>
+
+      {onClose && (
+        <button type="button" className="authgate-notnow" onClick={onClose}>
+          Not now — keep picking without an account
+        </button>
+      )}
 
       <p className="authgate-legal">
         By continuing, you agree to our{' '}

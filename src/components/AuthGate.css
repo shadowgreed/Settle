@@ -281,6 +281,28 @@
 
 /* ── Legal footer ──────────────────────────────────────────────────────────── */
 
+/* "Not now" — the way back to the app without signing in. Quiet on purpose
+   (sign-in is the primary action on this screen) but a full-size tap target. */
+.authgate-notnow {
+  margin-top: 18px;
+  min-height: 44px;
+  padding: 0 12px;
+  background: none;
+  border: none;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 13.5px;
+  font-family: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  transition: color 0.15s;
+}
+
+.authgate-notnow:hover,
+.authgate-notnow:focus-visible {
+  color: #ffffff;
+}
+
 .authgate-legal {
   font-size: 12px;
   color: rgba(255, 255, 255, 0.25);

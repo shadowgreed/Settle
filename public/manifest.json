@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Settle",
   "short_name": "Settle",
-  "description": "Stop scrolling. Get a pick in seconds. Works with Netflix, Max, Disney+, Apple TV & Prime Video.",
+  "description": "End the 'what should we watch?' debate. You each pick a mood, Settle finds the one you'll both say yes to. Works solo too, across eight streaming services.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

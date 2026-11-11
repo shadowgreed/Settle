@@ -16,6 +16,9 @@ const SERVICE_NAME_VARIANTS = {
   'Max':         ['Max', 'HBO Max', 'Max Amazon Channel'],
   'Apple TV':    ['Apple TV+', 'Apple TV Plus', 'Apple TV'],
   'Prime Video': ['Amazon Prime Video', 'Amazon Prime Video with Ads', 'Prime Video'],
+  'Hulu':        ['Hulu'],
+  'Paramount+':  ['Paramount+', 'Paramount Plus', 'Paramount+ with Showtime'],
+  'Peacock':     ['Peacock', 'Peacock Premium'],
 };
 
 // Secondary, fuzzy match — used when none of the exact variants above hit.
@@ -28,6 +31,9 @@ const SERVICE_KEYWORDS = {
   'Max':         ['max', 'hbo'],
   'Apple TV':    ['apple tv'],
   'Prime Video': ['prime video', 'amazon prime', 'amazon video'],
+  'Hulu':        ['hulu'],
+  'Paramount+':  ['paramount'],
+  'Peacock':     ['peacock'],
 };
 
 class WatchmodeService {

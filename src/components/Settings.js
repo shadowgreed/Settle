@@ -37,6 +37,7 @@ export default function Settings({
   pushBusy,
   partnerLinkSlot,   // ReactNode — CoupleLink rendered by App.js
   onClose,
+  onSignIn,          // signed-out only — opens the sign-in screen
   onSignOut,
   onWithdrawConsent,
   onEnableConsent,
@@ -163,6 +164,23 @@ export default function Settings({
           {/* ══ GROUP: ACCOUNT ════════════════════════════════════════════ */}
           <div className="settings-group">
             <h3 className="settings-group-title">Account</h3>
+            {/* Signed out — Settle works without an account, so this card
+                says what an account adds rather than showing an empty
+                identity with a sign-out button. */}
+            {!user && (
+              <section className="settings-section">
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">Not signed in</h4>
+                </div>
+                <p className="settings-section-desc">
+                  Your picks and history are saved on this device only. Sign in to sync them across devices and link with a partner.
+                </p>
+                <button type="button" className="settings-btn settings-btn-warn" onClick={onSignIn}>
+                  Sign in
+                </button>
+              </section>
+            )}
+            {user && (
             <div className={`settings-account-card${confirmingSignOut ? ' confirming' : ''}`}>
               {user?.photoURL ? (
                 <img
@@ -231,6 +249,7 @@ export default function Settings({
                 )
               )}
             </div>
+            )}
           </div>
 
           {/* ══ GROUP: PARTNER ══════════════════════════════════════════ */}
@@ -318,12 +337,17 @@ export default function Settings({
           <div className="settings-group">
             <h3 className="settings-group-title">Privacy &amp; Data</h3>
 
-            {/* Cloud sync — single toggle switch (spec §5.1). Turning OFF
-                keeps the existing confirm step; turning ON applies
-                immediately, no confirmation. */}
+            {/* Storage consent — single toggle switch (spec §5.1). Signed in,
+                it reads as "Cloud sync": turning OFF keeps the confirm step,
+                turning ON applies immediately. Signed out there is no cloud
+                copy, so the same consent flag is presented as what it then
+                controls — saving on this device and anonymous analytics —
+                and switches both ways without a confirm. */}
             <section className="settings-section">
               <div className="settings-section-head">
-                <h4 className="settings-section-title" id="cloud-sync-label">Cloud sync</h4>
+                <h4 className="settings-section-title" id="cloud-sync-label">
+                  {user ? 'Cloud sync' : 'Save on this device'}
+                </h4>
                 <button
                   type="button"
                   role="switch"
@@ -331,8 +355,9 @@ export default function Settings({
                   aria-labelledby="cloud-sync-label"
                   className={`settings-toggle ${consent ? 'on' : 'off'}`}
                   onClick={() => {
-                    if (consent) setRevokeStage(STAGE.CONFIRM);
-                    else onEnableConsent?.();
+                    if (!consent) onEnableConsent?.();
+                    else if (user) setRevokeStage(STAGE.CONFIRM);
+                    else onWithdrawConsent?.();
                   }}
                 >
                   <span className="settings-toggle-track">
@@ -341,9 +366,13 @@ export default function Settings({
                 </button>
               </div>
               <p className="settings-section-desc">
-                {consent
-                  ? 'Your preferences, history, and taste profile sync to your account across devices.'
-                  : 'Your data stays on this device only. Nothing is uploaded.'}
+                {user
+                  ? (consent
+                      ? 'Your preferences, history, and taste profile sync to your account across devices.'
+                      : 'Your data stays on this device only. Nothing is uploaded.')
+                  : (consent
+                      ? 'Your preferences and history are saved on this device, and anonymous usage analytics are on. Nothing is uploaded to an account.'
+                      : 'Nothing is saved between visits, and usage analytics are off.')}
               </p>
 
               {(revokeStage === STAGE.CONFIRM || revokeStage === STAGE.ERROR) && (
@@ -376,7 +405,9 @@ export default function Settings({
               )}
             </section>
 
-            {/* Account deletion — visually demarcated as the danger zone. */}
+            {/* Account deletion — visually demarcated as the danger zone.
+                Signed-in only: there is no account to delete otherwise. */}
+            {user && (
             <section className="settings-section settings-section-danger">
               <div className="settings-danger-zone-label">Danger Zone</div>
               <div className="settings-section-head">
@@ -449,6 +480,7 @@ export default function Settings({
                 </button>
               )}
             </section>
+            )}
           </div>
 
           <div className="settings-footer">

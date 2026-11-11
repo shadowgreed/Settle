@@ -11,6 +11,14 @@ const PROVIDER_IDS = {
   'Disney+':      337,
   'Apple TV':     350,
   'Prime Video':  9,      // Amazon Prime Video (US)
+  'Hulu':         15,
+  // TMDB splits these two by tier. We use the BASE tier on purpose
+  // (Paramount Plus Essential / Peacock Premium) so every pick is watchable
+  // by any subscriber — the higher tiers (2303 / 387) include titles a
+  // base-tier subscriber can't play. The legacy un-tiered Paramount+ id
+  // (531) is effectively empty now; don't use it.
+  'Paramount+':   2616,
+  'Peacock':      386,
 };
 
 // In-memory LRU cache for TMDB responses. Bounded so a long-running session
