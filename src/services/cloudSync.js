@@ -1,12 +1,45 @@
-import { doc, getDoc, setDoc, deleteDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import {
+  doc, getDoc, setDoc, deleteDoc, runTransaction, serverTimestamp,
+  collection, query, where, getDocsFromServer, writeBatch,
+} from 'firebase/firestore';
 import { db, firestoreReady } from './firebase';
+import { clearPartnerLink } from './couple';
 
 const userDoc = (uid) => doc(db, 'users', uid);
 
-// Delete the user's Firestore document. Used by the account-deletion flow.
+// Rules published before these deletes were allowed refuse them. That must not
+// stop someone deleting their account, so only that refusal is skipped.
+const skipIfRefused = async (what, fn) => {
+  try { await fn(); } catch (err) {
+    if (err?.code !== 'permission-denied') throw err;
+    console.warn(`[Sync] Rules refused deleting ${what}`);
+  }
+};
+
+// Every secret vote / live session this user took part in, on either side.
+const deleteShared = async (name, uid) => {
+  const col = collection(db, name);
+  const [started, joined] = await Promise.all(
+    ['initiatorUid', 'partnerUid'].map(f => getDocsFromServer(query(col, where(f, '==', uid))))
+  );
+  const refs = [...started.docs, ...joined.docs].map(d => d.ref);
+  for (let i = 0; i < refs.length; i += 400) {
+    const batch = writeBatch(db);
+    refs.slice(i, i + 400).forEach(ref => batch.delete(ref));
+    await batch.commit();
+  }
+};
+
+// Delete everything the user has in Firestore. Used by the account-deletion
+// flow. Unlinks first so the partner's device lets go before the docs vanish,
+// and removes the user doc last so a failure part-way can simply be retried.
 // Throws on failure so the caller can show an error state instead of
 // silently telling the user their data is gone.
 export const deleteUserData = async (uid) => {
+  await clearPartnerLink(uid);
+  await skipIfRefused('votes',        () => deleteShared('pendingBallots', uid));
+  await skipIfRefused('sessions',     () => deleteShared('coupleSessions', uid));
+  await skipIfRefused('partner view', () => deleteDoc(doc(db, 'partnerViews', uid)));
   await deleteDoc(userDoc(uid));
 };
 

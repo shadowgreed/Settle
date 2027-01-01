@@ -88,8 +88,8 @@ Supabase/Anthropic-powered, that description does not match this repo — check
   watch-loop nudges — via `web-push`/VAPID on web, `@capacitor/push-notifications`
   natively.
 - **Settings & Privacy** — cloud-sync consent gate, partner unlinking, full self-serve
-  account deletion (Firestore doc + push subscriptions + analytics identity — not just
-  the Firebase auth record).
+  account deletion (Firestore doc, partner view, shared ballots/sessions, push
+  subscriptions, analytics identity — not just the Firebase auth record).
 
 ## Third-Party Services
 

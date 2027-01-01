@@ -8,6 +8,8 @@
 // import fails (e.g. blocked by a content blocker) — silent by design.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { scrubUrl, scrubProps } from '../utils/scrubUrl';
+
 const IS_DEV = process.env.NODE_ENV === 'development';
 
 // Storage-consent gate (security/privacy audit PRIV-01) — the Privacy Policy
@@ -43,7 +45,16 @@ function loadPosthog() {
         autocapture:      false,
         capture_pageview: false,
         persistence:      'localStorage',
-        disable_flags:    true,
+        // We use no feature flags, and that request carries the full first-visit
+        // URL without passing through before_send.
+        advanced_disable_flags: true,
+        respect_dnt:      true, // promised in the Privacy Policy
+        before_send: (event) => event && {
+          ...event,
+          properties: scrubProps(event.properties),
+          ...(event.$set && { $set: scrubProps(event.$set) }),
+          ...(event.$set_once && { $set_once: scrubProps(event.$set_once) }),
+        },
       });
       return posthog;
     })
@@ -53,6 +64,9 @@ function loadPosthog() {
     });
   return posthogPromise;
 }
+
+/** Vercel Analytics `beforeSend`: page path only, no query string. */
+export const scrubPageview = (event) => ({ ...event, url: scrubUrl(event.url) });
 
 async function track(eventName, properties = {}) {
   if (IS_DEV) {
