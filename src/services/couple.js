@@ -114,13 +114,39 @@ export async function readPartnerDoc(partnerUid) {
  * savedForLater in real time, and — crucially — their `couplePartnerUid`, which
  * the caller uses to detect a bidirectional unlink (if the partner no longer
  * points back at us, they unlinked, so we unlink too). cb(data | null).
+ *
+ * The Firestore rules only allow this read while the link is mutual, so "not
+ * mutual" arrives as permission-denied, which also ends the listener. That
+ * happens both when the partner unlinks and for the first few seconds of a new
+ * link (they haven't claimed it yet). Report it as null, which the caller
+ * already treats as "not mutual", and keep retrying until unsubscribed.
  */
+const PARTNER_RETRY_MS = 3000;
 export function subscribePartnerDoc(partnerUid, cb) {
-  return onSnapshot(
-    userRef(partnerUid),
-    (snap) => cb(snap.exists() ? snap.data() : null),
-    (err) => { console.warn('[couple] partner doc listen error:', err?.code || err?.message); },
-  );
+  let stopped = false;
+  let unsub = null;
+  let retryTimer = null;
+  const listen = () => {
+    unsub = onSnapshot(
+      userRef(partnerUid),
+      (snap) => cb(snap.exists() ? snap.data() : null),
+      (err) => {
+        if (stopped) return;
+        if (err?.code !== 'permission-denied') {
+          console.warn('[couple] partner doc listen error:', err?.code || err?.message);
+          return;
+        }
+        retryTimer = setTimeout(listen, PARTNER_RETRY_MS);
+        cb(null);
+      },
+    );
+  };
+  listen();
+  return () => {
+    stopped = true;
+    clearTimeout(retryTimer);
+    unsub?.();
+  };
 }
 
 // ── Live two-device ballot ─────────────────────────────────────────────────────
