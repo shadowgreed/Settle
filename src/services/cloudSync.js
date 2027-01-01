@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc, deleteDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, firestoreReady } from './firebase';
 
 const userDoc = (uid) => doc(db, 'users', uid);
 
@@ -14,6 +14,7 @@ export const deleteUserData = async (uid) => {
 // Returns the stored profile object, or null if this is a brand-new account.
 export const pullUserData = async (uid) => {
   try {
+    await firestoreReady();
     const snap = await getDoc(userDoc(uid));
     return snap.exists() ? snap.data() : null;
   } catch (err) {
@@ -150,10 +151,12 @@ export const migrateLocalToCloud = async (uid) => {
 
   // No cloud data yet — promote localStorage to cloud (only if it looks like
   // a real user with at least one persisted preference, to avoid pushing
-  // an empty default payload from a brand-new device.)
+  // an empty default payload from a brand-new device.) Uploading needs storage
+  // consent; without it the data stays here, and the normal sync effect uploads
+  // it if the user opts in later.
   const local = readLocalData();
   if (local && hasMeaningfulData(local)) {
-    await pushUserData(uid, local);
+    if (local.consent) await pushUserData(uid, local);
     return local;
   }
   return null;

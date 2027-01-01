@@ -20,7 +20,7 @@ import {
   resetAnalytics,
 } from './services/analytics';
 import {
-  getCurrentCoords, getStoredPermissionState, getStoredZip, setStoredZip,
+  getCurrentCoords, getStoredPermissionState, getStoredZip, setStoredZip, clearLocationData,
   zipToCoords, recordPermissionDecision, shouldRepromptAfterDecline,
   clearCachedCoords,
 } from './services/location';
@@ -38,6 +38,7 @@ import settleWordmark from './assets/settle-wordmark.png';
 import StreakHistory from './components/StreakHistory';
 import TrailerOverlay from './components/TrailerOverlay';
 import { PrivacyBody, TermsBody } from './components/LegalContent';
+import { clearFirestoreCache } from './services/firebase';
 import { onAuthChange, signOut, deleteCurrentUser, isMagicLinkUrl } from './services/auth';
 import { migrateLocalToCloud, pushUserData, pushUserDataAuthoritative, buildPayload, deleteUserData } from './services/cloudSync';
 import { authHeader } from './services/authHeader';
@@ -70,9 +71,10 @@ const USER_DATA_KEYS = [
   'streaming-taste-profile',
   'streaming-player-names',
   'settle-saved',
-  'sd_consent',
   'settle_pending_email',
 ];
+// ('sd_consent' is handled separately in resetLocalAccountState: an explicit
+// "no" belongs to the device and outlives the account.)
 
 // TMDB keyword 210024 = "anime". The canonical wide-net tag that covers
 // both original Japanese animation AND manga-adapted titles (live-action
@@ -603,7 +605,11 @@ function App() {
     if (Array.isArray(data.watchHistory))  setWatchHistory(data.watchHistory);
     if (data.playerNames && typeof data.playerNames === 'object') setPlayerNames(migrateLegacyPlayerNames(data.playerNames));
     if (data.couplePartnerUid) setPartnerUid(data.couplePartnerUid);
-    if (data.consent != null) {
+    // A choice made on THIS device wins. Turning sync off stops this device's
+    // uploads, so the cloud copy still says `consent: true` — trusting it here
+    // would silently switch sync back on at the next load.
+    const localConsent = localStorage.getItem('sd_consent');
+    if (localConsent === null && data.consent != null) {
       setConsent(data.consent);
       if (data.consent) setShowConsent(false);
     }
@@ -715,12 +721,33 @@ function App() {
     setCoupleSessionId(null);
     setCoupleSession(null);
     setSessionRole(null);
+    setUserLocation(null);
+    clearLocationData();
     USER_DATA_KEYS.forEach(k => { try { localStorage.removeItem(k); } catch {} });
+    // Keep an explicit "no": otherwise signing back in would fall through to
+    // the cloud copy's older "yes" and resume syncing (see hydrateFromCloud).
+    try {
+      if (localStorage.getItem('sd_consent') !== 'false') localStorage.removeItem('sd_consent');
+    } catch {}
   };
 
   const handleSignOut = async () => {
+    const uid = user?.uid;
     resetLocalAccountState();
-    try { await signOut(); } catch (e) { console.warn('[Auth] signOut failed:', e.message); }
+    setPushSubscribed(false); // stops the heartbeat re-registering this device
+    // Needs the auth token, so it runs before signOut. Time-boxed so a dead
+    // network can't block signing out. Never throws.
+    if (uid) {
+      await Promise.race([
+        unsubscribeFromPush(uid),
+        new Promise(resolve => setTimeout(resolve, 4000)),
+      ]);
+    }
+    try { await signOut(); } catch (e) {
+      console.warn('[Auth] signOut failed:', e.message);
+      return; // still signed in: keep Firestore running
+    }
+    await clearFirestoreCache();
   };
 
   // ── Privacy & Data controls (wired into <Settings />) ────────────────────
@@ -773,6 +800,7 @@ function App() {
     // be visible and would be written straight back to localStorage.
     resetLocalAccountState();
     setShowSettings(false);
+    await clearFirestoreCache();
     // deleteCurrentUser() already invalidates the auth session, so the
     // onAuthChange listener will set user=null and leave the app signed out.
   };
@@ -1769,7 +1797,7 @@ function App() {
   // carries us through the reveal.
   useEffect(() => {
     if (!user?.uid || !partnerUid) return;
-    const unsub = subscribeToIncomingBallot(user.uid, (incoming) => {
+    const unsub = subscribeToIncomingBallot(user.uid, partnerUid, (incoming) => {
       if (incoming && !liveBallotIdRef.current) {
         setLiveRole('partner');
         setLiveBallotId(incoming.id);
@@ -1951,7 +1979,7 @@ function App() {
   // Join it: force couples mode, reset our session mood slot, clear any result.
   useEffect(() => {
     if (!user?.uid || !partnerUid) return;
-    const unsub = subscribeIncomingSession(user.uid, (incoming) => {
+    const unsub = subscribeIncomingSession(user.uid, partnerUid, (incoming) => {
       if (incoming && !coupleSessionIdRef.current) {
         setSessionRole('partner');
         setCoupleSessionId(incoming.id);
@@ -2058,12 +2086,13 @@ function App() {
       await setSessionReady(id, 'initiator', chosen, true);
       setSelectedGenres(g => ({ ...g, live: [] }));
     } catch (e) {
-      // Surface the failure instead of dying silently. The usual cause is the
-      // coupleSessions Firestore rules not being deployed (permission-denied).
+      // Surface the failure instead of dying silently. permission-denied means
+      // the link isn't mutual (yet): the partner hasn't reopened Settle since
+      // entering the code, or has unlinked.
       console.error('[CoupleSession] send failed:', e?.code || '', e?.message);
       setSessionError(
         e?.code === 'permission-denied'
-          ? "Couldn't send the ballot — the couples feature isn't fully enabled on the server yet."
+          ? "Couldn't send the ballot. Ask your partner to open Settle so the link finishes, then try again."
           : "Couldn't send the ballot. Check your connection and try again."
       );
     }

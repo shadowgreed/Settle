@@ -35,10 +35,50 @@ rules_version = '2';
 //      confirmed (App.js) — this rule now enforces that same invariant
 //      server-side, where it actually matters, instead of trusting client
 //      JS a malicious caller can simply bypass via the raw Firestore SDK.
+//
+// Changes from v3 (security audit, January 2027):
+//   4. pendingBallots / coupleSessions may only be created between two users
+//      who are CURRENTLY linked to each other. Previously anyone who knew a
+//      uid — an ex-partner, in practice — could keep creating them.
+//   5. Updates are limited to the fields each side owns. The two uids, names
+//      and title are fixed at creation, and a cast vote is final.
+//   6. Field shapes and sizes are checked, so a doc can't be used to store or
+//      deliver arbitrary data.
 // ─────────────────────────────────────────────────────────────────────────────
 
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function partnerOf(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.couplePartnerUid;
+    }
+    // Both user docs must name each other right now.
+    function mutuallyLinked(a, b) {
+      return partnerOf(a) == b && partnerOf(b) == a;
+    }
+    function optText(v, max) {
+      return v == null || (v is string && v.size() <= max);
+    }
+    function isInitiator() {
+      return request.auth.uid == resource.data.initiatorUid;
+    }
+    function isPartner() {
+      return request.auth.uid == resource.data.partnerUid;
+    }
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+    // Shared by ballots and sessions.
+    function validPairing(d) {
+      return request.auth.uid == d.initiatorUid
+        && d.partnerUid is string
+        && d.partnerUid != request.auth.uid
+        && mutuallyLinked(d.initiatorUid, d.partnerUid)
+        && optText(d.initiatorName, 200)
+        && optText(d.partnerName, 200)
+        && d.createdAt is timestamp
+        && d.expiresAt is timestamp;
+    }
 
     // Per-user profile document.
     //   - Owner: full read + write.
@@ -61,21 +101,54 @@ service cloud.firestore {
           resource.data.couplePartnerUid == request.auth.uid
         )
       );
-      allow write: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if request.auth != null
+                            && request.auth.uid == userId
+                            && request.resource.data.keys().size() <= 40
+                            && optText(request.resource.data.get('couplePartnerUid', null), 128);
+      allow delete: if request.auth != null && request.auth.uid == userId;
     }
 
     // Async couple ballot documents.
-    //   - Create: only the initiator may create, and they must set themselves
-    //     as initiatorUid (no ballot-on-behalf-of attacks).
+    //   - Create: only the initiator may create, for the partner they are
+    //     currently linked with, and with no votes cast yet.
     //   - Read: either party in the ballot (initiator or partner).
-    //   - Update: either party, but only while the ballot is still 'pending'
-    //     (prevents re-voting on a resolved ballot).
+    //   - Update: either party, only while 'pending', and only the vote/status
+    //     fields. The partner can't touch the initiator's vote. The initiator
+    //     CAN record the partner's — that is the "hand them your phone" flow in
+    //     LiveBallot.js — but nobody can change a vote once it is cast, and the
+    //     outcome must match the votes.
     //   - Delete: nobody (ballots are resolved, not deleted, to preserve history).
     match /pendingBallots/{ballotId} {
+      function validTitle(t) {
+        return t is map
+          && t.keys().hasOnly(['id', 'title', 'year', 'type', 'service', 'posterPath', 'rating', 'genres'])
+          && optText(t.title, 500)
+          && optText(t.type, 50)
+          && optText(t['service'], 100)
+          && optText(t.posterPath, 300)
+          && t.genres is list && t.genres.size() <= 50;
+      }
+      // Unchanged, or cast for the first time.
+      function voteOk(before, after) {
+        return after == before || (before == null && after in ['up', 'down']);
+      }
+      function outcomeOk(d) {
+        return (d.status == 'pending' && (d.initiatorVote == null || d.partnerVote == null))
+          || d.status == 'expired'
+          || (d.status == 'matched' && d.initiatorVote == 'up' && d.partnerVote == 'up')
+          || (d.status == 'missed' && d.initiatorVote != null && d.partnerVote != null
+              && (d.initiatorVote == 'down' || d.partnerVote == 'down'));
+      }
+
       allow create: if request.auth != null
-                    && request.auth.uid == request.resource.data.initiatorUid
-                    && request.resource.data.partnerUid is string
-                    && request.resource.data.partnerUid != request.auth.uid;
+                    && validPairing(request.resource.data)
+                    && request.resource.data.keys().hasOnly([
+                         'initiatorUid', 'partnerUid', 'initiatorName', 'partnerName', 'title',
+                         'initiatorVote', 'partnerVote', 'status', 'createdAt', 'expiresAt'])
+                    && request.resource.data.status == 'pending'
+                    && request.resource.data.initiatorVote == null
+                    && request.resource.data.partnerVote == null
+                    && validTitle(request.resource.data.title);
 
       allow read: if request.auth != null && (
         request.auth.uid == resource.data.initiatorUid ||
@@ -85,24 +158,50 @@ service cloud.firestore {
       allow update: if request.auth != null
                     && resource.data.status == 'pending'
                     && (
-                      request.auth.uid == resource.data.initiatorUid ||
-                      request.auth.uid == resource.data.partnerUid
-                    );
+                      (isInitiator() && changed().hasOnly(['initiatorVote', 'partnerVote', 'status'])) ||
+                      (isPartner() && changed().hasOnly(['partnerVote', 'status']))
+                    )
+                    && voteOk(resource.data.initiatorVote, request.resource.data.initiatorVote)
+                    && voteOk(resource.data.partnerVote, request.resource.data.partnerVote)
+                    && outcomeOk(request.resource.data);
 
       allow delete: if false;
     }
 
     // Collaborative couple sessions (two-device mood → pick).
-    //   - Create: only the initiator, naming a different partner.
+    //   - Create: only the initiator, for the partner they are currently linked
+    //     with.
     //   - Read: either party.
     //   - Update: either party while the session is still open (not 'closed') —
-    //     each writes their own genres/ready; the initiator writes the result.
+    //     each writes only their own genres/ready; only the initiator writes the
+    //     result; either may close it.
     //   - Delete: nobody.
     match /coupleSessions/{sessionId} {
+      function validMoods(d) {
+        return d.initiatorGenres is list && d.initiatorGenres.size() <= 50
+          && d.partnerGenres is list && d.partnerGenres.size() <= 50
+          && d.initiatorReady is bool
+          && d.partnerReady is bool;
+      }
+      function validResult(r) {
+        return r == null || (
+          r is map
+          && r.keys().size() <= 40
+          && optText(r.get('title', null), 500)
+          && optText(r.get('description', null), 5000)
+          && optText(r.get('posterPath', null), 300)
+        );
+      }
+
       allow create: if request.auth != null
-                    && request.auth.uid == request.resource.data.initiatorUid
-                    && request.resource.data.partnerUid is string
-                    && request.resource.data.partnerUid != request.auth.uid;
+                    && validPairing(request.resource.data)
+                    && request.resource.data.keys().hasOnly([
+                         'initiatorUid', 'partnerUid', 'initiatorName', 'partnerName',
+                         'initiatorGenres', 'partnerGenres', 'initiatorReady', 'partnerReady',
+                         'status', 'result', 'createdAt', 'expiresAt'])
+                    && request.resource.data.status == 'selecting'
+                    && request.resource.data.result == null
+                    && validMoods(request.resource.data);
 
       allow read: if request.auth != null && (
         request.auth.uid == resource.data.initiatorUid ||
@@ -112,9 +211,15 @@ service cloud.firestore {
       allow update: if request.auth != null
                     && resource.data.status != 'closed'
                     && (
-                      request.auth.uid == resource.data.initiatorUid ||
-                      request.auth.uid == resource.data.partnerUid
-                    );
+                      (isInitiator()
+                        && changed().hasOnly(['initiatorGenres', 'initiatorReady', 'result', 'status'])
+                        && request.resource.data.status in [resource.data.status, 'result', 'closed']) ||
+                      (isPartner()
+                        && changed().hasOnly(['partnerGenres', 'partnerReady', 'status'])
+                        && request.resource.data.status in [resource.data.status, 'closed'])
+                    )
+                    && validMoods(request.resource.data)
+                    && validResult(request.resource.data.result);
 
       allow delete: if false;
     }

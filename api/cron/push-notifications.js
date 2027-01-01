@@ -33,6 +33,7 @@
 
 const crypto = require('crypto');
 const { isEnabled, listProfiles, commitAfterSend, clearWatchLoop } = require('../../lib/pushStore');
+const { PUSH_SEND_OPTIONS } = require('../../lib/pushEndpoint');
 
 // web-push is CommonJS; require it lazily so the function still loads (for the
 // 503 health response) even if the dependency is somehow absent.
@@ -183,7 +184,7 @@ module.exports = async function handler(req, res) {
     let okThisUser = 0;
     for (const sub of subs) {
       try {
-        await webpush.sendNotification(sub, payload);
+        await webpush.sendNotification(sub, payload, PUSH_SEND_OPTIONS);
         validSubs.push(sub);
         okThisUser++;
         sent++;
@@ -233,7 +234,7 @@ module.exports = async function handler(req, res) {
     let wlOk = 0;
     for (const sub of subs) {
       try {
-        await webpush.sendNotification(sub, wlPayload);
+        await webpush.sendNotification(sub, wlPayload, PUSH_SEND_OPTIONS);
         wlOk++;
         wlSent++;
       } catch (e) {
