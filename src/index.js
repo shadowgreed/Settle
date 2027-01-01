@@ -4,6 +4,7 @@ import './index.css';
 import App from './App';
 import AppIntroGate from './components/AppIntroGate';
 import { Analytics } from '@vercel/analytics/react';
+import { scrubPageview } from './services/analytics';
 import { installNativeBridge, isNative } from './native/bridge';
 
 // Native (Capacitor) shims — no-op on web, so the PWA is unchanged.
@@ -15,7 +16,7 @@ root.render(
     <AppIntroGate>
       <App />
     </AppIntroGate>
-    <Analytics />
+    <Analytics beforeSend={scrubPageview} />
   </React.StrictMode>
 );
 

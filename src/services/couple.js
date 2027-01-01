@@ -19,7 +19,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {
-  doc, setDoc, updateDoc, getDoc,
+  doc, setDoc, updateDoc, writeBatch,
   collection, query, where,
   onSnapshot, Timestamp, addDoc, runTransaction,
 } from 'firebase/firestore';
@@ -27,25 +27,58 @@ import { db } from './firebase';
 import { authHeader } from './authHeader';
 
 const userRef  = (uid) => doc(db, 'users', uid);
+// The only part of a profile the linked partner can read: name + saved list.
+const viewRef  = (uid) => doc(db, 'partnerViews', uid);
 const ballotsRef = () => collection(db, 'pendingBallots');
 
 const BALLOT_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours
 
 // ── Partner linking ───────────────────────────────────────────────────────────
 
-/**
- * Write couplePartnerUid to the current user's own doc. Called by both P1
- * and P2 once linking is confirmed (each writes their own doc only).
- */
-export async function savePartnerLink(uid, partnerUid) {
-  await setDoc(userRef(uid), { couplePartnerUid: partnerUid }, { merge: true });
+// Link state lives in the user doc (the rules trust only that) and is mirrored
+// into the partner view so the other device notices an unlink live. Until the
+// rules that know about partnerViews are published, the view write is refused
+// and takes the batch down with it, so fall back to the user doc alone.
+async function writeLink(uid, partnerUid, writeView) {
+  try {
+    const batch = writeBatch(db);
+    batch.set(userRef(uid), { couplePartnerUid: partnerUid }, { merge: true });
+    writeView(batch);
+    await batch.commit();
+  } catch (err) {
+    if (err?.code !== 'permission-denied') throw err;
+    await setDoc(userRef(uid), { couplePartnerUid: partnerUid }, { merge: true });
+  }
 }
 
 /**
- * Clear couplePartnerUid from the current user's doc (unlink).
+ * Write couplePartnerUid to the current user's own docs. Called by both P1
+ * and P2 once linking is confirmed (each writes their own docs only).
  */
-export async function clearPartnerLink(uid) {
-  await setDoc(userRef(uid), { couplePartnerUid: null }, { merge: true });
+export function savePartnerLink(uid, partnerUid) {
+  return writeLink(uid, partnerUid, (batch) =>
+    batch.set(viewRef(uid), { couplePartnerUid: partnerUid }, { merge: true }));
+}
+
+/**
+ * Clear couplePartnerUid (unlink) and empty what the partner could see.
+ */
+export function clearPartnerLink(uid) {
+  return writeLink(uid, null, (batch) =>
+    batch.set(viewRef(uid), { couplePartnerUid: null, displayName: null, savedForLater: [] }));
+}
+
+/** Update what the linked partner sees. Best-effort: retried on the next change. */
+export async function publishPartnerView(uid, partnerUid, { displayName, savedForLater }) {
+  try {
+    await setDoc(viewRef(uid), {
+      couplePartnerUid: partnerUid,
+      displayName:      displayName || null,
+      savedForLater:    (savedForLater || []).slice(0, 50),
+    });
+  } catch (err) {
+    if (err?.code !== 'permission-denied') console.warn('[couple] partner view:', err?.code || err?.message);
+  }
 }
 
 /**
@@ -96,52 +129,50 @@ export async function checkPendingLink() {
 }
 
 /**
- * Read a partner's user doc to get their display name and savedForLater.
- * Requires the Firestore rules to allow partner-read (see firestore.rules).
- * Returns null on failure.
- */
-export async function readPartnerDoc(partnerUid) {
-  try {
-    const snap = await getDoc(userRef(partnerUid));
-    return snap.exists() ? snap.data() : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Live subscription to the partner's user doc. Surfaces their display name +
- * savedForLater in real time, and — crucially — their `couplePartnerUid`, which
- * the caller uses to detect a bidirectional unlink (if the partner no longer
+ * Live subscription to what the partner shares: displayName, savedForLater and
+ * `couplePartnerUid`, which the caller uses to detect an unlink (if it no longer
  * points back at us, they unlinked, so we unlink too). cb(data | null).
  *
- * The Firestore rules only allow this read while the link is mutual, so "not
- * mutual" arrives as permission-denied, which also ends the listener. That
- * happens both when the partner unlinks and for the first few seconds of a new
- * link (they haven't claimed it yet). Report it as null, which the caller
- * already treats as "not mutual", and keep retrying until unsubscribed.
+ * The rules only allow the read while the link is mutual, so:
+ *   • denied  → not mutual. Happens on unlink and for the first few seconds of a
+ *     new link (they haven't claimed it yet). It also ends the listener, so
+ *     report null and keep retrying until unsubscribed.
+ *   • allowed but missing → linked, and the partner hasn't opened a version of
+ *     the app that writes the view yet. NOT an unlink.
+ *
+ * Before reporting "denied" we try the partner's user doc, which is where this
+ * lived before partnerViews: older published rules refuse the view but allow
+ * that. Under the current rules it is always refused. The fallback can go once
+ * the partnerViews rules are live.
  */
 const PARTNER_RETRY_MS = 3000;
-export function subscribePartnerDoc(partnerUid, cb) {
+export function subscribePartnerDoc(uid, partnerUid, cb) {
   let stopped = false;
   let unsub = null;
   let retryTimer = null;
-  const listen = () => {
+  const listen = (ref, onMissing, onDenied) => {
     unsub = onSnapshot(
-      userRef(partnerUid),
-      (snap) => cb(snap.exists() ? snap.data() : null),
+      ref,
+      (snap) => {
+        if (snap.exists()) cb(snap.data());
+        else if (!snap.metadata.fromCache) onMissing(); // offline says nothing
+      },
       (err) => {
         if (stopped) return;
-        if (err?.code !== 'permission-denied') {
-          console.warn('[couple] partner doc listen error:', err?.code || err?.message);
-          return;
-        }
-        retryTimer = setTimeout(listen, PARTNER_RETRY_MS);
-        cb(null);
+        if (err?.code === 'permission-denied') onDenied();
+        else console.warn('[couple] partner listen error:', err?.code || err?.message);
       },
     );
   };
-  listen();
+  const listenView = () => listen(
+    viewRef(partnerUid),
+    () => cb({ couplePartnerUid: uid }),
+    () => listen(userRef(partnerUid), () => cb(null), () => {
+      retryTimer = setTimeout(listenView, PARTNER_RETRY_MS);
+      cb(null);
+    }),
+  );
+  listenView();
   return () => {
     stopped = true;
     clearTimeout(retryTimer);

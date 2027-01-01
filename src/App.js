@@ -44,7 +44,7 @@ import { migrateLocalToCloud, pushUserData, pushUserDataAuthoritative, buildPayl
 import { authHeader } from './services/authHeader';
 import {
   savePartnerLink, clearPartnerLink,
-  generateInviteCode, verifyInviteCode, checkPendingLink, subscribePartnerDoc,
+  generateInviteCode, verifyInviteCode, checkPendingLink, subscribePartnerDoc, publishPartnerView,
   createLiveBallot, subscribeToIncomingBallot, subscribeBallot, castVote, dismissBallot,
   createCoupleSession, subscribeIncomingSession, subscribeCoupleSession,
   setSessionReady, updateSessionGenres, broadcastSessionResult, closeCoupleSession,
@@ -1758,11 +1758,9 @@ function App() {
       setSessionRole(null);
     };
 
-    const unsub = subscribePartnerDoc(partnerUid, (data) => {
+    const unsub = subscribePartnerDoc(user?.uid, partnerUid, (data) => {
       if (data) {
-        setPartnerName(
-          data.displayName || data.playerNames?.p1 || data.playerNames?.p2 || 'Your partner'
-        );
+        setPartnerName(prev => data.displayName || data.playerNames?.p1 || prev || 'Your partner');
         setPartnerSaved(Array.isArray(data.savedForLater) ? data.savedForLater : []);
       }
       const mutual = !!data && data.couplePartnerUid === user?.uid;
@@ -1783,6 +1781,16 @@ function App() {
     return () => { if (graceTimer) clearTimeout(graceTimer); unsub(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [partnerUid, user?.uid]);
+
+  // Keep what the partner can see up to date: name + saved list, nothing else.
+  useEffect(() => {
+    if (!user?.uid || !partnerUid || !consent) return;
+    const t = setTimeout(() => publishPartnerView(user.uid, partnerUid, {
+      displayName: user.displayName || user.email?.split('@')[0],
+      savedForLater,
+    }), 2000);
+    return () => clearTimeout(t);
+  }, [user, partnerUid, consent, savedForLater]);
 
   // Ref mirror of the active ballot id so the snapshot callback below can guard
   // against re-opening while a vote is already in progress (closures see stale

@@ -55,7 +55,9 @@
 // different data source for showtimes, not a different query to this one.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const { enforceRateLimit } = require('../lib/rateLimit');
+const { enforceRateLimit, ipKey } = require('../lib/rateLimit');
+const { verifyFirebaseToken } = require('../lib/firebaseAuth');
+const { claimShowtimesSearch } = require('../lib/showtimesBudget');
 const { getShowtimesCache, setShowtimesCache } = require('../lib/showtimesCache');
 
 const SERP_BASE    = 'https://serpapi.com/search.json';
@@ -180,7 +182,8 @@ module.exports = async function handler(req, res) {
     return res.status(503).json({ error: 'Showtimes service not configured' });
   }
 
-  const { movie, zip, lat, lng } = req.query;
+  const { movie, zip } = req.query;
+  let { lat, lng } = req.query;
 
   // Validate inputs BEFORE touching the metered SerpAPI / Google upstreams.
   // Every param here flows into a paid request, so reject junk early.
@@ -203,6 +206,10 @@ module.exports = async function handler(req, res) {
         latN < -90 || latN > 90 || lngN < -180 || lngN > 180) {
       return res.status(400).json({ error: 'invalid lat/lng' });
     }
+    // Nothing downstream (cache, Google, SerpAPI) needs better than ~1 km. The
+    // client already rounds; this covers older clients.
+    lat = latN.toFixed(2);
+    lng = lngN.toFixed(2);
   }
 
   // Backend cache key — derived from the client's raw inputs so a cache HIT
@@ -210,7 +217,7 @@ module.exports = async function handler(req, res) {
   // ~1 km (2 dp) so the same spot reuses one entry.
   const cacheLocKey = zip
     ? `z:${zip}`
-    : (lat && lng ? `g:${Number(lat).toFixed(2)},${Number(lng).toFixed(2)}` : null);
+    : (lat && lng ? `g:${lat},${lng}` : null);
 
   // Durable shared cache (Upstash) FIRST — a hit costs no SerpAPI call and no
   // rate-limit budget. This is the main lever against repeated SerpAPI spend:
@@ -242,6 +249,18 @@ module.exports = async function handler(req, res) {
     return res.status(429).json({ error: 'Too many requests — please slow down and try again shortly.' });
   }
 
+  if (!zip && !(lat && lng)) {
+    return res.status(400).json({ error: 'zip or lat+lng required' });
+  }
+
+  // Daily spending cap. 503, not 429: the client retries 429s, and falls back
+  // to its "can't confirm showtimes" list on anything else.
+  const uid = await verifyFirebaseToken(req).catch(() => null);
+  if (!(await claimShowtimesSearch(uid ? `uid:${uid}` : `ip:${ipKey(req)}`))) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(503).json({ error: 'Showtimes lookups are used up for today.' });
+  }
+
   // Resolve the SerpAPI `location` string. Order of preference:
   //   1. ZIP from client (most reliable)
   //   2. Reverse-geocoded ZIP from client lat/lng
@@ -264,10 +283,6 @@ module.exports = async function handler(req, res) {
       location = `${lat},${lng}`;
       locationSource = 'raw_coords_fallback';
     }
-  }
-
-  if (!location) {
-    return res.status(400).json({ error: 'zip or lat+lng required' });
   }
 
   try {

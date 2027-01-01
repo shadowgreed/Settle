@@ -5,7 +5,9 @@ rules_version = '2';
 //
 // Collections:
 //   users/{uid}             — per-user profile (taste, history, saved, prefs)
+//   partnerViews/{uid}      — the part of a profile the linked partner may read
 //   pendingBallots/{id}     — async couple ballots (added for couples retention)
+//   coupleSessions/{id}     — two-device mood → pick sessions
 //
 // The web client reads and writes its own documents directly via the Firebase
 // client SDK (src/services/cloudSync.js, src/services/couple.js). Server-side
@@ -44,6 +46,15 @@ rules_version = '2';
 //      and title are fixed at creation, and a cast vote is final.
 //   6. Field shapes and sizes are checked, so a doc can't be used to store or
 //      deliver arbitrary data.
+//
+// Changes from v4:
+//   7. users/{uid} is private to its owner. A linked partner reads
+//      partnerViews/{uid} (name + saved list) instead of the whole profile.
+//      PUBLISH ONLY AFTER the app version that writes partnerViews is live
+//      everywhere, including the iOS/Android builds: older versions read the
+//      partner's user doc, and treat a refusal as "my partner unlinked".
+//   8. Either side may delete a ballot or session, so deleting an account can
+//      remove them.
 // ─────────────────────────────────────────────────────────────────────────────
 
 service cloud.firestore {
@@ -81,30 +92,30 @@ service cloud.firestore {
     }
 
     // Per-user profile document.
-    //   - Owner: full read + write.
-    //   - Linked partner: read-only, and ONLY once the link is reciprocal —
-    //     both docs must name each other. This allows each user to see their
-    //     partner's savedForLater and display name without a server-side read,
-    //     while closing the one-sided-claim IDOR described above.
+    //   - Owner only. Partners read partnerViews below.
     match /users/{userId} {
-      allow read: if request.auth != null && (
-        request.auth.uid == userId
-        ||
-        // Reciprocal partner-read: the REQUESTER's own doc must claim userId
-        // as their partner, AND userId's doc (the one being read — available
-        // directly as `resource` here, no extra get() needed) must claim the
-        // requester back. A one-sided write no longer grants anything.
-        (
-          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid))
-              .data.couplePartnerUid == userId &&
-          resource.data.couplePartnerUid == request.auth.uid
-        )
-      );
+      allow read: if request.auth != null && request.auth.uid == userId;
       allow create, update: if request.auth != null
                             && request.auth.uid == userId
                             && request.resource.data.keys().size() <= 40
                             && optText(request.resource.data.get('couplePartnerUid', null), 128);
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // What a linked partner sees.
+    //   - Owner: full read + write.
+    //   - Partner: read, only while both USER docs name each other. The copy of
+    //     couplePartnerUid in here is just a signal for live listeners.
+    match /partnerViews/{userId} {
+      allow read: if request.auth != null
+                  && (request.auth.uid == userId || mutuallyLinked(request.auth.uid, userId));
+      allow create, update: if request.auth != null
+                            && request.auth.uid == userId
+                            && request.resource.data.keys().hasOnly(['couplePartnerUid', 'displayName', 'savedForLater'])
+                            && optText(request.resource.data.get('couplePartnerUid', null), 128)
+                            && optText(request.resource.data.get('displayName', null), 200)
+                            && request.resource.data.get('savedForLater', []) is list
+                            && request.resource.data.get('savedForLater', []).size() <= 50;
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
 
@@ -117,7 +128,7 @@ service cloud.firestore {
     //     CAN record the partner's — that is the "hand them your phone" flow in
     //     LiveBallot.js — but nobody can change a vote once it is cast, and the
     //     outcome must match the votes.
-    //   - Delete: nobody (ballots are resolved, not deleted, to preserve history).
+    //   - Delete: either party (account deletion).
     match /pendingBallots/{ballotId} {
       function validTitle(t) {
         return t is map
@@ -165,7 +176,7 @@ service cloud.firestore {
                     && voteOk(resource.data.partnerVote, request.resource.data.partnerVote)
                     && outcomeOk(request.resource.data);
 
-      allow delete: if false;
+      allow delete: if request.auth != null && (isInitiator() || isPartner());
     }
 
     // Collaborative couple sessions (two-device mood → pick).
@@ -175,7 +186,7 @@ service cloud.firestore {
     //   - Update: either party while the session is still open (not 'closed') —
     //     each writes only their own genres/ready; only the initiator writes the
     //     result; either may close it.
-    //   - Delete: nobody.
+    //   - Delete: either party (account deletion).
     match /coupleSessions/{sessionId} {
       function validMoods(d) {
         return d.initiatorGenres is list && d.initiatorGenres.size() <= 50
@@ -221,7 +232,7 @@ service cloud.firestore {
                     && validMoods(request.resource.data)
                     && validResult(request.resource.data.result);
 
-      allow delete: if false;
+      allow delete: if request.auth != null && (isInitiator() || isPartner());
     }
 
     // Default deny — anything not explicitly matched above is forbidden.

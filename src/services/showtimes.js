@@ -97,7 +97,7 @@ export async function getShowtimes(movieTitle, { lat, lng, zip } = {}) {
   const locationKey =
     zip
       ? zip
-      : (lat != null && lng != null ? `${lat.toFixed(3)},${lng.toFixed(3)}` : null);
+      : (lat != null && lng != null ? `${lat.toFixed(2)},${lng.toFixed(2)}` : null);
   if (!locationKey) return [];
 
   const cacheKey = `st:${movieTitle.toLowerCase()}:${locationKey}`;
@@ -108,8 +108,9 @@ export async function getShowtimes(movieTitle, { lat, lng, zip } = {}) {
   if (zip) {
     params.set('zip', zip);
   } else {
-    params.set('lat', String(lat));
-    params.set('lng', String(lng));
+    // ~1 km is plenty to find cinemas; the exact position stays on the device.
+    params.set('lat', lat.toFixed(2));
+    params.set('lng', lng.toFixed(2));
   }
 
   // Attach the signed-in user's ID token so the proxy can rate-limit per
