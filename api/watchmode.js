@@ -6,8 +6,9 @@
 // The client only ever hits two endpoint families: title-ID search and a
 // title's streaming sources. Watchmode's free tier is a hard monthly request
 // quota, so locking the proxy to these prevents it being used as an open relay
-// that drains the quota.
-const ALLOWED_PREFIXES = ['search', 'title/'];
+// that drains the quota. Whole-path patterns: a prefix check lets "title/../x"
+// through to any other endpoint.
+const ALLOWED_PATHS = [/^search$/, /^title\/\d{1,12}\/sources$/];
 
 // Only the three query params the client actually sends. Forwarding arbitrary
 // query params turns the proxy into an open relay that can trigger unintended
@@ -27,7 +28,7 @@ module.exports = async function handler(req, res) {
 
   const { _p: wmPath = '', ...queryParams } = req.query;
 
-  if (!ALLOWED_PREFIXES.some(prefix => wmPath.startsWith(prefix))) {
+  if (typeof wmPath !== 'string' || !ALLOWED_PATHS.some(re => re.test(wmPath))) {
     return res.status(403).json({ error: 'Endpoint not allowed' });
   }
 

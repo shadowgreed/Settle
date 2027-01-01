@@ -3,11 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@capacitor/android": "^8.3.4",
+    "@capacitor/android": "^8.7.2",
     "@capacitor/app": "^8.1.0",
     "@capacitor/browser": "^8.0.3",
-    "@capacitor/core": "^8.3.4",
-    "@capacitor/ios": "^8.3.4",
+    "@capacitor/core": "^8.7.2",
+    "@capacitor/ios": "^8.7.2",
     "@capacitor/push-notifications": "^8.1.1",
     "@capacitor/splash-screen": "^8.0.1",
     "@capacitor/status-bar": "^8.0.2",
@@ -30,13 +30,14 @@
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",
+    "test:api": "node --test tests/api/*.test.js",
     "eject": "react-scripts eject",
     "cap:sync": "react-scripts build && cap sync",
     "cap:android": "react-scripts build && cap sync android && cap open android",
     "cap:ios": "react-scripts build && cap sync ios && cap open ios"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.3.4",
+    "@capacitor/cli": "^8.7.2",
     "react-scripts": "5.0.1"
   },
   "eslintConfig": {

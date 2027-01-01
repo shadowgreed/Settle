@@ -20,10 +20,23 @@ const { verifyFirebaseToken } = require('../../lib/firebaseAuth');
 const {
   isEnabled, saveSubscription, removeSubscription, deleteProfile, scheduleWatchLoop,
 } = require('../../lib/pushStore');
+const { isAllowedPushEndpoint } = require('../../lib/pushEndpoint');
+const { enforceRateLimit } = require('../../lib/rateLimit');
 
 function readBody(req) {
   if (req.body && typeof req.body === 'object') return req.body;
   try { return JSON.parse(req.body || '{}'); } catch { return {}; }
+}
+
+// Applies the per-user/per-IP limit; on rejection sends the 429 and returns false.
+async function withinLimit(req, res, name, userMax) {
+  const gate = await enforceRateLimit(req, {
+    endpoint: `push-${name}`, userMax, ipMax: 120, window: '60 s',
+  });
+  if (gate.ok) return true;
+  if (gate.retryAfter) res.setHeader('Retry-After', String(gate.retryAfter));
+  res.status(429).json({ error: 'Too many requests — please slow down.' });
+  return false;
 }
 
 // POST /api/push/subscribe — register/refresh a Web Push subscription.
@@ -35,17 +48,19 @@ async function handleSubscribe(req, res) {
   const uid = await verifyFirebaseToken(req);
   if (!uid) return res.status(401).json({ error: 'unauthorized' });
 
+  if (!(await withinLimit(req, res, 'subscribe', 30))) return undefined;
+
   const body = readBody(req);
   const sub = body.subscription;
 
   if (
     !sub ||
-    typeof sub.endpoint !== 'string' ||
-    !/^https:\/\//.test(sub.endpoint) ||
-    sub.endpoint.length > 1024 ||
+    !isAllowedPushEndpoint(sub.endpoint) ||
     !sub.keys ||
     typeof sub.keys.p256dh !== 'string' ||
-    typeof sub.keys.auth !== 'string'
+    typeof sub.keys.auth !== 'string' ||
+    sub.keys.p256dh.length > 200 ||
+    sub.keys.auth.length > 100
   ) {
     return res.status(400).json({ error: 'invalid subscription' });
   }
@@ -65,7 +80,7 @@ async function handleSubscribe(req, res) {
 
   const subscription = {
     endpoint: sub.endpoint,
-    expirationTime: sub.expirationTime ?? null,
+    expirationTime: Number.isFinite(sub.expirationTime) ? sub.expirationTime : null,
     keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
   };
 
@@ -85,6 +100,8 @@ async function handleUnsubscribe(req, res) {
 
   const uid = await verifyFirebaseToken(req);
   if (!uid) return res.status(401).json({ error: 'unauthorized' });
+
+  if (!(await withinLimit(req, res, 'unsubscribe', 30))) return undefined;
 
   const { endpoint } = readBody(req);
   if (typeof endpoint !== 'string' || !/^https:\/\//.test(endpoint)) {
@@ -108,6 +125,8 @@ async function handleWatchLoop(req, res) {
   if (!uid) return res.status(401).json({ error: 'unauthorized' });
 
   if (!isEnabled()) return res.status(200).json({ ok: true, skipped: 'store_not_configured' });
+
+  if (!(await withinLimit(req, res, 'watch-loop', 30))) return undefined;
 
   const { titleName } = readBody(req);
   if (!titleName || typeof titleName !== 'string') {

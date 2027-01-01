@@ -148,6 +148,14 @@ export function setStoredZip(zip) {
   } catch {}
 }
 
+/** Forget the stored ZIP, permission decision and cached coordinates (sign-out). */
+export function clearLocationData() {
+  clearCachedCoords();
+  [ZIP_STORAGE_KEY, PERMISSION_STORAGE_KEY, PERMISSION_DENIED_AT].forEach(k => {
+    try { localStorage.removeItem(k); } catch {}
+  });
+}
+
 /**
  * Resolve a ZIP code to coordinates via the geocoding proxy. Cached in
  * memory for the session — no roundtrip on repeated reads.

@@ -24,7 +24,9 @@
  */
 
 const { verifyFirebaseToken } = require('../../lib/firebaseAuth');
-const { isEnabled: pushEnabled, listProfiles } = require('../../lib/pushStore');
+const { isEnabled: pushEnabled, getProfile } = require('../../lib/pushStore');
+const { PUSH_SEND_OPTIONS } = require('../../lib/pushEndpoint');
+const { enforceRateLimit } = require('../../lib/rateLimit');
 
 let webpush;
 
@@ -60,6 +62,14 @@ module.exports = async function handler(req, res) {
   const uid = await verifyFirebaseToken(req);
   if (!uid) return res.status(401).json({ error: 'unauthorized' });
 
+  const gate = await enforceRateLimit(req, {
+    endpoint: 'ballot-notify', userMax: 20, ipMax: 60, window: '60 s',
+  });
+  if (!gate.ok) {
+    if (gate.retryAfter) res.setHeader('Retry-After', String(gate.retryAfter));
+    return res.status(429).json({ error: 'Too many requests — please slow down.' });
+  }
+
   // VAPID not configured → push can't work, but don't 503 — ballot is already
   // in Firestore and the feature works without push (just no proactive nudge).
   if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !process.env.VAPID_SUBJECT) {
@@ -71,10 +81,10 @@ module.exports = async function handler(req, res) {
 
   const { partnerUid, eventType, titleName, senderName } = readBody(req);
 
-  if (!partnerUid || typeof partnerUid !== 'string') {
+  if (!partnerUid || typeof partnerUid !== 'string' || partnerUid.length > 128) {
     return res.status(400).json({ error: 'partnerUid required' });
   }
-  if (!MESSAGES[eventType]) {
+  if (!Object.hasOwn(MESSAGES, eventType)) {
     return res.status(400).json({ error: 'invalid eventType' });
   }
 
@@ -91,9 +101,8 @@ module.exports = async function handler(req, res) {
   );
 
   // Find the recipient's push profile in Upstash.
-  let profiles;
-  try { profiles = await listProfiles(); } catch { profiles = []; }
-  const partnerProfile = profiles.find(p => p.uid === partnerUid);
+  let partnerProfile = null;
+  try { partnerProfile = await getProfile(partnerUid); } catch { /* treated as not delivered */ }
 
   // AUTHORISATION: only a real partner may push this user. The recipient's
   // profile records *their* linked partner (partnerUid, written on every app
@@ -112,7 +121,7 @@ module.exports = async function handler(req, res) {
   let sent = 0;
   for (const sub of partnerProfile.subs) {
     try {
-      await webpush.sendNotification(sub, payload);
+      await webpush.sendNotification(sub, payload, PUSH_SEND_OPTIONS);
       sent++;
     } catch (e) {
       // 404/410 = stale sub; others = transient. Not our job to prune here

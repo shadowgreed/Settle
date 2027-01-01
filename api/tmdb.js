@@ -3,10 +3,34 @@
  * Client calls: GET /api/tmdb?_p=discover/movie&sort_by=...
  * Proxied to:   GET https://api.themoviedb.org/3/discover/movie?api_key=<secret>&sort_by=...
  */
-// Endpoint families the client actually uses. Constrains the proxy to TMDB
-// read paths we rely on instead of being an open relay to the whole TMDB API
-// (which would let anyone burn our key's rate budget on arbitrary endpoints).
-const ALLOWED_PREFIXES = ['discover/', 'genre/', 'movie/', 'tv/', 'collection/'];
+const { enforceRateLimit } = require('../lib/rateLimit');
+
+// The exact endpoints the client uses. Whole-path patterns rather than prefixes:
+// a prefix check can be walked out of with encoded dot segments ("movie/%2e%2e/…"
+// survives a '..' check, then new URL() resolves it), turning this into an open
+// relay to the rest of the TMDB API. Calling a new endpoint from
+// src/services/tmdb.js means adding it here.
+const ALLOWED_PATHS = [
+  /^discover\/(movie|tv)$/,
+  /^genre\/(movie|tv)\/list$/,
+  /^movie\/now_playing$/,
+  /^(movie|tv)\/\d{1,10}$/,
+  /^(movie|tv)\/\d{1,10}\/(recommendations|videos|watch\/providers)$/,
+  /^movie\/\d{1,10}\/release_dates$/,
+  /^collection\/\d{1,10}$/,
+];
+
+// Likewise the exact query params the client sends. Anything else is dropped —
+// notably `api_key`, which would otherwise replace ours.
+const ALLOWED_PARAMS = new Set([
+  'page', 'language', 'region', 'sort_by', 'watch_region', 'with_watch_providers',
+  'with_genres', 'with_keywords', 'without_keywords', 'with_origin_country',
+  'with_original_language', 'with_release_type',
+  'certification_country', 'certification.lte',
+  'vote_average.gte', 'vote_count.gte', 'popularity.lte',
+  'primary_release_date.gte', 'primary_release_date.lte',
+  'first_air_date.gte', 'first_air_date.lte',
+]);
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
@@ -18,27 +42,32 @@ module.exports = async function handler(req, res) {
 
   const { _p: tmdbPath = '', ...queryParams } = req.query;
 
-  // Reject traversal sequences before the URL constructor normalises them —
-  // `movie/123/../../other` passes a startsWith check but resolves elsewhere.
-  if (tmdbPath.includes('..')) {
+  if (typeof tmdbPath !== 'string' || !ALLOWED_PATHS.some(re => re.test(tmdbPath))) {
     return res.status(403).json({ error: 'Endpoint not allowed' });
   }
-  if (!ALLOWED_PREFIXES.some(prefix => tmdbPath.startsWith(prefix))) {
-    return res.status(403).json({ error: 'Endpoint not allowed' });
+
+  // High ceiling: one pick legitimately fans out to dozens of calls, and these
+  // requests are anonymous, so everyone behind a shared IP shares the bucket.
+  // CDN cache hits never reach this function and don't count.
+  const gate = await enforceRateLimit(req, {
+    endpoint: 'tmdb', userMax: 900, ipMax: 900, window: '60 s',
+  });
+  if (!gate.ok) {
+    if (gate.retryAfter) res.setHeader('Retry-After', String(gate.retryAfter));
+    return res.status(429).json({ error: 'Too many requests — please slow down.' });
   }
 
   const url = new URL(`https://api.themoviedb.org/3/${tmdbPath}`);
   url.searchParams.set('api_key', process.env.TMDB_KEY);
 
   for (const [key, value] of Object.entries(queryParams)) {
-    if (Array.isArray(value)) value.forEach(v => url.searchParams.append(key, v));
-    else url.searchParams.set(key, value);
+    if (ALLOWED_PARAMS.has(key)) url.searchParams.set(key, String(value).slice(0, 500));
   }
 
   try {
     const upstream = await fetch(url.toString());
     const data = await upstream.json();
-    const isStatic = tmdbPath.startsWith('genre/') || tmdbPath.includes('/collection/');
+    const isStatic = tmdbPath.startsWith('genre/') || tmdbPath.startsWith('collection/');
     res.setHeader('Cache-Control', isStatic
       ? 's-maxage=86400, stale-while-revalidate=604800'
       : 's-maxage=1800, stale-while-revalidate=3600'

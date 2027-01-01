@@ -187,10 +187,11 @@ export async function createLiveBallot({
 
 /**
  * Subscribe to incoming (pending) ballots for the current user (P2 side).
+ * from their linked partner.
  * Calls `onBallot(ballotDoc | null)` whenever the latest pending ballot changes.
  * Returns an unsubscribe function.
  */
-export function subscribeToIncomingBallot(uid, onBallot) {
+export function subscribeToIncomingBallot(uid, partnerUid, onBallot) {
   // IMPORTANT: a single equality filter only — `partnerUid == uid`. Combining a
   // second `where('status'...)` with `orderBy('createdAt')` would require a
   // Firestore COMPOSITE INDEX (not auto-created), and the listener would throw
@@ -201,6 +202,9 @@ export function subscribeToIncomingBallot(uid, onBallot) {
   // surface ballots created in the last 15 min, so an abandoned 'pending' ballot
   // (partner closed the app, or an old test ballot) can't keep re-popping on
   // every refresh. Combined with expiring on dismiss, stale votes don't haunt.
+  //
+  // PARTNER: only ballots from the CURRENT partner count. One left over from a
+  // previous link must not pop up after linking with someone new.
   const FRESH_MS = 15 * 60 * 1000;
   const q = query(ballotsRef(), where('partnerUid', '==', uid));
   return onSnapshot(
@@ -209,7 +213,7 @@ export function subscribeToIncomingBallot(uid, onBallot) {
       const cutoff = Date.now() - FRESH_MS;
       const open = snap.docs
         .map(d => ({ id: d.id, ...d.data() }))
-        .filter(b => b.status === 'pending' && (b.createdAt?.toMillis?.() || 0) > cutoff)
+        .filter(b => b.initiatorUid === partnerUid && b.status === 'pending' && (b.createdAt?.toMillis?.() || 0) > cutoff)
         .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
       onBallot(open[0] || null);
     },
@@ -354,7 +358,7 @@ export async function createCoupleSession({ initiatorUid, partnerUid, initiatorN
 }
 
 /** Partner discovery — a session where this user is the partner and selecting. */
-export function subscribeIncomingSession(uid, cb) {
+export function subscribeIncomingSession(uid, partnerUid, cb) {
   // Single equality filter only (see subscribeToIncomingBallot) — a multi-field
   // query + orderBy needs a composite index that isn't auto-created, which would
   // make the listener throw and the partner would never discover the session.
@@ -364,7 +368,8 @@ export function subscribeIncomingSession(uid, cb) {
     (snap) => {
       const open = snap.docs
         .map(d => ({ id: d.id, ...d.data() }))
-        .filter(s => s.status === 'selecting')
+        // Current partner only — see PARTNER note in subscribeToIncomingBallot.
+        .filter(s => s.initiatorUid === partnerUid && s.status === 'selecting')
         .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
       cb(open[0] || null);
     },
